@@ -71,6 +71,64 @@ export function stringifyToolResultContent(content: unknown): string {
   return JSON.stringify(content);
 }
 
+function otelGenAiPartCallId(id: unknown): string | undefined {
+  // Microsoft Agent Framework sends array IDs: ["run_id", "call_id"]
+  if (Array.isArray(id)) {
+    const callIdMatch = id.find(
+      (value) => typeof value === "string" && value.startsWith("call_"),
+    );
+    return callIdMatch || id[id.length - 1] || "";
+  }
+  return typeof id === "string" ? id : undefined;
+}
+
+/**
+ * Converts an OTel GenAI semconv message, `{role, parts: [...]}` with `text`,
+ * `tool_call` and `tool_call_response` parts, to ChatML `content`,
+ * `tool_calls` and `tool_call_id`.
+ */
+export function normalizeOtelGenAiPartsMessage(
+  message: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Array.isArray(message.parts)) return { ...message };
+
+  const { parts, ...normalized } = message;
+  const toolCalls: Array<Record<string, unknown>> = [];
+  const textParts: string[] = [];
+  let toolCallId: string | undefined;
+
+  for (const part of parts) {
+    if (!part || typeof part !== "object") continue;
+    const p = part as Record<string, unknown>;
+
+    if (p.type === "tool_call") {
+      toolCalls.push({
+        id: otelGenAiPartCallId(p.id) ?? "",
+        name: p.name,
+        arguments:
+          typeof p.arguments === "string"
+            ? p.arguments
+            : JSON.stringify(p.arguments ?? {}),
+        type: "function",
+      });
+    } else if (p.type === "text" && typeof p.content === "string") {
+      textParts.push(p.content);
+    } else if (p.type === "tool_call_response") {
+      toolCallId = otelGenAiPartCallId(p.id) ?? toolCallId;
+      textParts.push(stringifyToolResultContent(p.response));
+    }
+  }
+
+  if (toolCalls.length > 0) normalized.tool_calls = toolCalls;
+  const text = textParts.join("");
+  if (text) normalized.content = text;
+  if (toolCallId && normalized.role === "tool") {
+    normalized.tool_call_id = toolCallId;
+  }
+
+  return normalized;
+}
+
 /**
  * used to check if a tool call is "complex" to render as PrettyJsonView table
  * or stringify it and render it as pure string. only used for role: tool type

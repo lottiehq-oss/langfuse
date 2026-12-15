@@ -6,6 +6,7 @@ import {
   parseMetadata,
   isRichToolResult,
   getNestedProperty,
+  normalizeOtelGenAiPartsMessage,
 } from "../helpers";
 import { z } from "zod";
 
@@ -281,6 +282,9 @@ function normalizeMessage(msg: unknown): Record<string, unknown> {
       content,
     };
   }
+
+  // OTel GenAI semconv messages carry text and tool calls in top-level parts
+  working = normalizeOtelGenAiPartsMessage(working);
 
   // Now apply removeNullFields after conversions
   let normalized = removeNullFields(working);

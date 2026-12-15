@@ -258,6 +258,103 @@ describe("Playground Jump Full Pipeline", () => {
     }
   });
 
+  it("should keep text, tool calls and tool results from OTel GenAI parts messages", () => {
+    const input = {
+      messages: [
+        {
+          role: "system",
+          content: "You are the booking assistant for a dental clinic.",
+        },
+        {
+          role: "assistant",
+          parts: [{ type: "text", content: "Hello, how can I help?" }],
+        },
+        {
+          role: "user",
+          parts: [
+            { type: "text", content: "Can I book a check-up next Tuesday?" },
+          ],
+        },
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool_call",
+              id: "call_check_001",
+              name: "check_availability",
+              arguments: { date: "2026-01-06" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          parts: [
+            {
+              type: "tool_call_response",
+              id: "call_check_001",
+              name: "check_availability",
+              response: "Free slots at 10:00 and 14:30.",
+            },
+          ],
+        },
+      ],
+      tools: [
+        {
+          type: "function",
+          name: "check_availability",
+          description: "Check free appointment slots for a date",
+          parameters: {
+            type: "object",
+            properties: { date: { type: "string" } },
+            required: ["date"],
+          },
+        },
+      ],
+    };
+
+    const inResult = normalizeInput(input, {});
+    expect(inResult.success).toBe(true);
+    if (!inResult.data) throw new Error("Expected data to be defined");
+
+    const playgroundMessages = inResult.data
+      .map(convertChatMlToPlayground)
+      .filter((msg) => msg !== null);
+
+    expect(playgroundMessages).toHaveLength(5);
+
+    expect(playgroundMessages[0]).toMatchObject({
+      role: "system",
+      content: "You are the booking assistant for a dental clinic.",
+    });
+    expect(playgroundMessages[1]).toMatchObject({
+      role: "assistant",
+      content: "Hello, how can I help?",
+    });
+    expect(playgroundMessages[2]).toMatchObject({
+      role: "user",
+      content: "Can I book a check-up next Tuesday?",
+    });
+
+    const toolCall = playgroundMessages[3];
+    expect(toolCall?.type).toBe("assistant-tool-call");
+    if (toolCall?.type === "assistant-tool-call") {
+      expect(toolCall.toolCalls).toEqual([
+        {
+          id: "call_check_001",
+          name: "check_availability",
+          args: { date: "2026-01-06" },
+        },
+      ]);
+    }
+
+    const toolResult = playgroundMessages[4];
+    expect(toolResult?.type).toBe("tool-result");
+    if (toolResult?.type === "tool-result") {
+      expect(toolResult.toolCallId).toBe("call_check_001");
+      expect(toolResult.content).toContain("Free slots at 10:00 and 14:30.");
+    }
+  });
+
   it("should handle Langchain Gemini-style tool definitions embedded in messages", () => {
     // Langchain Gemini format embeds tool definitions as messages with role="tool"
     // This test verifies that:

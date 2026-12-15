@@ -4,6 +4,7 @@ import {
   getNestedProperty,
   stringifyToolResultContent,
   isRichToolResult,
+  normalizeOtelGenAiPartsMessage,
   attachToolDefinitionsToMessages,
   normalizeToolDefinitionsForChatMl,
 } from "../helpers";
@@ -68,77 +69,6 @@ function hasPydanticAiMessageMarkers(data: unknown): boolean {
 }
 
 /**
- * Extract tool calls and text content from parts array
- * Handles: text, tool_call, tool_call_response
- */
-function extractFromParts(parts: unknown[]): {
-  toolCalls: Array<Record<string, unknown>>;
-  text: string;
-  toolCallId?: string;
-} {
-  const toolCalls: Array<Record<string, unknown>> = [];
-  const textParts: string[] = [];
-  let toolCallId: string | undefined;
-
-  for (const part of parts) {
-    if (!part || typeof part !== "object") continue;
-
-    const p = part as Record<string, unknown>;
-
-    // Handle tool_call: {type: "tool_call", id: [...], name, arguments}
-    if (p.type === "tool_call") {
-      // uses array IDs: ["run_id", "call_id"], we just need the call id,
-      let callId = "";
-      if (Array.isArray(p.id)) {
-        const callIdMatch = p.id.find(
-          (id) => typeof id === "string" && id.startsWith("call_"),
-        );
-        callId = callIdMatch || p.id[p.id.length - 1] || "";
-      } else if (typeof p.id === "string") {
-        callId = p.id;
-      }
-
-      toolCalls.push({
-        id: callId,
-        name: p.name,
-        arguments:
-          typeof p.arguments === "string"
-            ? p.arguments
-            : JSON.stringify(p.arguments ?? {}),
-        type: "function",
-      });
-      continue;
-    }
-
-    // Handle text: {type: "text", content}
-    if (p.type === "text" && typeof p.content === "string") {
-      textParts.push(p.content);
-      continue;
-    }
-
-    // Handle tool_call_response: {type: "tool_call_response", id: [...], response}
-    if (p.type === "tool_call_response") {
-      // we just need the call_id, again
-      if (Array.isArray(p.id)) {
-        const callIdMatch = p.id.find(
-          (id) => typeof id === "string" && id.startsWith("call_"),
-        );
-        toolCallId = callIdMatch || p.id[p.id.length - 1] || "";
-      } else if (typeof p.id === "string") {
-        toolCallId = p.id;
-      }
-      textParts.push(stringifyToolResultContent(p.response));
-    }
-  }
-
-  return {
-    toolCalls,
-    text: textParts.join(""),
-    toolCallId,
-  };
-}
-
-/**
  * Extract tool definitions from metadata.attributes["gen_ai.tool.definitions"]
  * Microsoft Agent Framework uses OpenAI-style tool definitions
  */
@@ -189,28 +119,9 @@ function extractToolDefinitions(tools: unknown): Array<{
 function normalizeMicrosoftAgentMessage(msg: unknown): Record<string, unknown> {
   if (!msg || typeof msg !== "object") return {};
 
-  const message = msg as Record<string, unknown>;
-  const normalized = { ...message };
-
-  if (normalized.parts && Array.isArray(normalized.parts)) {
-    const { toolCalls, text, toolCallId } = extractFromParts(normalized.parts);
-
-    if (toolCalls.length > 0) {
-      normalized.tool_calls = toolCalls;
-    }
-
-    if (text) {
-      normalized.content = text;
-    }
-
-    // Set tool_call_id for tool messages (from tool_call_response)
-    if (toolCallId && normalized.role === "tool") {
-      normalized.tool_call_id = toolCallId;
-    }
-
-    // prevent showing in passthrough
-    delete normalized.parts;
-  }
+  const normalized = normalizeOtelGenAiPartsMessage(
+    msg as Record<string, unknown>,
+  );
 
   // For tool messages with rich object content, spread into message
   // so it goes to json passthrough field → renders as PrettyJsonView.
